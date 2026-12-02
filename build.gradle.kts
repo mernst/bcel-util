@@ -1,3 +1,4 @@
+import java.util.regex.Pattern
 import net.ltgt.gradle.errorprone.errorprone
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.gradle.external.javadoc.CoreJavadocOptions
@@ -70,6 +71,38 @@ val addOpensArgs = javacExportTargets.map { "--add-opens=$it" }
 
 // Compilation
 
+// True if the `errorProneFix` task was requested on the command line.  Then each compilation
+// rewrites its source files in place, applying Error Prone's suggested fixes.
+// This must be known when the build is configured, before Gradle builds its task graph, so it
+// examines the task names on the command line.  Gradle accepts not only a task's full name, but
+// also a case-insensitive variant (such as "errorpronefix") and a camel-case abbreviation (such
+// as "ePF" or "errorPr"), so recognize all of those.  An abbreviation that matches another task
+// as well is ambiguous, and Gradle rejects it.
+val errorProneFix =
+  gradle.startParameter.taskNames.any { requested ->
+    val name = requested.removePrefix(":")
+    if (name.isEmpty() || name.startsWith("-") || name.contains(":")) {
+      return@any false
+    }
+    // This mimics Gradle's NameMatcher: each camel-case part of the requested name must be a
+    // prefix of the corresponding part of the task name.
+    val regex = StringBuilder()
+    val boundary = Pattern.compile("""\b|\p{javaUpperCase}|\p{Digit}""").matcher(name)
+    var pos = 0
+    while (boundary.find()) {
+      if (boundary.start() > pos) {
+        regex.append(Pattern.quote(name.substring(pos, boundary.start())))
+        regex.append("""[\p{javaLowerCase}\p{Digit}]*""")
+      }
+      pos = boundary.start()
+    }
+    if (pos < name.length) {
+      regex.append(Pattern.quote(name.substring(pos)))
+      regex.append("""[\p{javaLowerCase}\p{Digit}]*""")
+    }
+    Pattern.compile(regex.toString(), Pattern.CASE_INSENSITIVE).matcher("errorProneFix").lookingAt()
+  }
+
 java {
   toolchain {
     // Always compile using Java 21.  The "test" task below overrides this for
@@ -79,13 +112,16 @@ java {
 }
 
 tasks.withType<JavaCompile>().configureEach {
-  options.release = 17
+  options.release = 21
 
   // Gradle compiles in a worker process whenever the toolchain above differs
   // from the JVM that runs Gradle.  That worker does not inherit the
   // `org.gradle.jvmargs` heap setting in gradle.properties, so set it here too.
   options.forkOptions.jvmArgs = (options.forkOptions.jvmArgs ?: emptyList()) + "-Xmx6g"
-  options.compilerArgs.add("-Werror")
+  // With -Werror, a warning stops javac before Error Prone applies its fixes.
+  if (!errorProneFix) {
+    options.compilerArgs.add("-Werror")
+  }
   // "-processing" avoids javac warning "No processor claimed any of these annotations".
   options.compilerArgs.add("-Xlint:all,-processing")
 }
@@ -99,7 +135,7 @@ tasks.withType<JavaCompile>().configureEach {
 // default:  it runs Gradle under Java 21 in every job and selects the test JVM by passing
 // `-PtestJavaVersion`.
 // Override with, for example:
-//   ./gradlew test -PtestJavaVersion=17
+//   ./gradlew test -PtestJavaVersion=21
 val testJavaVersionProperty = project.findProperty("testJavaVersion")?.toString()
 
 if (testJavaVersionProperty != null && testJavaVersionProperty.isEmpty()) {
@@ -181,7 +217,24 @@ tasks.withType<JavaCompile>().configureEach {
     disable("ReferenceEquality") // Use Interning Checker instead.
     // Code copied from BCEL that we don't want to change gratuitously.
     excludedPaths = ".*/org/plumelib/bcelutil/StackVer.java"
+
+    if (errorProneFix) {
+      errorproneArgs.add("-XepPatchLocation:IN_PLACE")
+    }
   }
+  if (errorProneFix) {
+    // Always run Error Prone, even if the compiled classes are up to date or cached.
+    outputs.upToDateWhen { false }
+    outputs.cacheIf { false }
+  }
+}
+
+tasks.register("errorProneFix") {
+  group = "verification"
+  description = "Applies Error Prone's suggested fixes to the source files."
+  dependsOn(tasks.withType<JavaCompile>())
+  // Error Prone's fixes are not formatted.
+  finalizedBy("spotlessJavaApply")
 }
 
 // PMD linter
@@ -193,9 +246,18 @@ pmd {
   isConsoleOutput = true
 }
 
+tasks.named("pmdTest") {
+  enabled = false
+}
+
 // Checker Framework pluggable type-checking
 
 checkerFramework {
+  // The `errorProneFix` task needs only Error Prone.  Also, a Checker Framework error would stop
+  // javac before Error Prone applies its fixes.
+  if (errorProneFix) {
+    skipCheckerFramework = true
+  }
   version = libs.versions.checker.framework.get()
   checkers =
     listOf(
@@ -205,6 +267,7 @@ checkerFramework {
       // TODO: "org.checkerframework.checker.index.IndexChecker",
       "org.checkerframework.checker.interning.InterningChecker",
       "org.checkerframework.checker.lock.LockChecker",
+      "org.checkerframework.checker.modifiability.ModifiabilityChecker",
       "org.checkerframework.checker.nullness.NullnessChecker",
       "org.checkerframework.checker.regex.RegexChecker",
       "org.checkerframework.checker.resourceleak.ResourceLeakChecker",

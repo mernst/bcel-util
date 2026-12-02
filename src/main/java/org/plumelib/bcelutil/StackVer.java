@@ -50,6 +50,9 @@ import org.apache.bcel.verifier.structurals.LocalVariables;
 import org.apache.bcel.verifier.structurals.OperandStack;
 import org.apache.bcel.verifier.structurals.UninitializedObjectType;
 import org.checkerframework.checker.index.qual.NonNegative;
+import org.checkerframework.checker.modifiability.qual.Growable;
+import org.checkerframework.checker.modifiability.qual.IteratorPolyMod;
+import org.checkerframework.checker.modifiability.qual.Modifiable;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -91,10 +94,11 @@ public final class StackVer {
   private static final class InstructionContextQueue {
     // The following two fields together represent the queue.
     /** The first elements from pairs in the queue. */
-    private final List<InstructionContext> ics = new Vector<>();
+    private final @Modifiable @IteratorPolyMod List<InstructionContext> ics = new Vector<>();
 
     /** The second elements from pairs in the queue. */
-    private final List<ArrayList<InstructionContext>> ecs = new Vector<>();
+    private final @Modifiable @IteratorPolyMod List<ArrayList<InstructionContext>> ecs =
+        new Vector<>();
 
     /**
      * Adds an (InstructionContext, ExecutionChain) pair to this queue.
@@ -206,6 +210,13 @@ public final class StackVer {
       final ExecutionVisitor ev) {
     final Random random = new Random();
     final InstructionContextQueue icq = new InstructionContextQueue();
+    // BCEL stores a copy of the execution chain for each instruction, which takes time and space
+    // quadratic in the length of the method.  The chain has two uses:  to find the subroutine
+    // (JSR ... RET) that an instruction is executing in, and to show the execution flow in
+    // diagnostic messages, such as the message of a StructuralCodeConstraintException.  A method
+    // that has no JSR or RET has no subroutines, so the chains of its instructions stay empty.
+    // As a result, diagnostic messages about such a method omit the execution flow.
+    final boolean hasSubroutines = hasSubroutines(m);
 
     execute(start, vanillaFrame, new ArrayList<InstructionContext>(), icv, ev);
     // new ArrayList() <=>    no Instruction was executed before
@@ -230,8 +241,11 @@ public final class StackVer {
       @SuppressWarnings("unchecked") // ec is of type ArrayList<InstructionContext>
       final ArrayList<InstructionContext> oldchain = (ArrayList<InstructionContext>) (ec.clone());
       @SuppressWarnings("unchecked") // ec is of type ArrayList<InstructionContext>
-      final ArrayList<InstructionContext> newchain = (ArrayList<InstructionContext>) (ec.clone());
-      newchain.add(u);
+      final @Growable ArrayList<InstructionContext> newchain =
+          (@Growable ArrayList<InstructionContext>) (ec.clone());
+      if (hasSubroutines) {
+        newchain.add(u);
+      }
 
       if ((u.getInstruction().getInstruction()) instanceof RET ret) {
         // System.err.println(u);
@@ -519,6 +533,21 @@ public final class StackVer {
   //   return method_no;
   // }
 
+  /**
+   * Returns true if the given method contains a JSR, JSR_W, or RET instruction.
+   *
+   * @param m a method
+   * @return true if {@code m} contains a JSR, JSR_W, or RET instruction
+   */
+  private static boolean hasSubroutines(MethodGen m) {
+    for (InstructionHandle ih = m.getInstructionList().getStart(); ih != null; ih = ih.getNext()) {
+      if (ih.getInstruction() instanceof JsrInstruction || ih.getInstruction() instanceof RET) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Like InstructionContext.execute, but also sets stackTypes. */
   boolean execute(
       InstructionContext ic,
@@ -533,7 +562,7 @@ public final class StackVer {
   // Code from PassVerifier in BCEL so that we don't have to extend it
 
   /** The (warning) messages. */
-  private ArrayList<String> messages = new ArrayList<>();
+  private @Modifiable ArrayList<String> messages = new ArrayList<>();
 
   /**
    * This method adds a (warning) message to the message pool of this PassVerifier.

@@ -1,5 +1,19 @@
 # BCEL-Util change log
 
+## 9.9.9 (2026-08-??)
+
+- Tested under Java 27.
+- Requires Java 21 to run.
+- In `InstructionListUtils`:
+  - renamed `append_inst()` to `appendInst()`
+  - renamed `build_il()` to `buildIl()`
+  - renamed `delete_instructions()` to `deleteInstructions()`
+- Deprecated `BcelUtil.javaVersion`; use `Runtime.version().feature()` instead.
+- For a method that has no subroutines (JSR or RET instructions), `StackVer`
+  no longer records execution chains, which took time and space quadratic in
+  the length of the method.  As a result, a `StackVer` rejection message for
+  such a method does not show the execution flow that led to the error.
+
 ## 2.0.0 (2026-08-05)
 
 - Requires Java 17 to run.
